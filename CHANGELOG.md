@@ -5,6 +5,11 @@ All notable changes follow Semantic Versioning.
 ## [1.1.0] - 2026-05-16
 
 ### Added
+- **bin/shutdown-proxmox.sh**: Hardened Proxmox shutdown script with VM/LXC graceful
+  shutdown, flock locking, shutdown-state detection, and boot protection.
+  - `--execute`: Required flag for SSH/HA invocation (prevents accidental runs).
+  - `--direct`: Skips Telegram notifications, falls back to `logger` + log file only.
+    Designed for UPS-triggered shutdown when internet is unavailable.
 - **systemd-first triggering for Home Assistant**: New `systemd/pvexb-backup.service`
   with `TimeoutStartSec=12h` for long-running backups. HA should now use:
   `systemctl start --no-block pvexb-backup.service` instead of `nohup ... &`.

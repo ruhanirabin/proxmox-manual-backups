@@ -72,7 +72,7 @@ The daily note is:
 /home/rabin/remote-sync/silverbullet/Journal/Daily/YYYY-MM-DD.md
 ```
 
-Before updating either page, read `/home/rabin/remote-sync/silverbullet/AGENTS.md`, inspect the existing canonical project page and work-date daily note, and preserve the knowledge base schema. Update the project page first with evidence-backed current state, verification, decisions, risks, and next steps. Keep its final `## Change Audit` section in reverse chronological order. Then add one concise activity line to the matching daily note using `[[Projects/FreshRSS Substack Content Pipeline]]`; do not duplicate the durable explanation there.
+Before updating either page, read `/home/rabin/remote-sync/silverbullet/AGENTS.md`, inspect the existing canonical project page and work-date daily note, and preserve the knowledge base schema. Update the project page first with evidence-backed current state, verification, decisions, risks, and next steps. Keep its final `## Change Audit` section in reverse chronological order. Then add one concise activity line to the matching daily note using `[[Projects/Proxmox Backups]]`; do not duplicate the durable explanation there.
 
 Use the work date supported by evidence, not a guessed date. Keep private homelab operational details in SilverBullet when useful, but never record credentials, tokens, or secret values. Do not commit or synchronize the SilverBullet repository - it's sync via syncthing.
 

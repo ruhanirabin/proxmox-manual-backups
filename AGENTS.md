@@ -55,3 +55,24 @@ bash bin/pvexb-backup version
 bash bin/pvexb-send-telegram --version
 bash bin/pvexb-backup-report --version
 ```
+
+## SilverBullet project record
+
+For every material project change, use the `silverbullet-project-docs` skill before declaring the work complete. Material changes include implementation, configuration, source-policy changes, accepted architecture decisions, verified operational results, incidents, meaningful scope/status changes, and durable follow-up work. Do not create SilverBullet records for wording-only or formatting-only edits.
+
+The canonical SilverBullet project page is:
+
+```text
+/home/rabin/remote-sync/silverbullet/Projects/Proxmox Backups.md
+```
+
+The daily note is:
+
+```text
+/home/rabin/remote-sync/silverbullet/Journal/Daily/YYYY-MM-DD.md
+```
+
+Before updating either page, read `/home/rabin/remote-sync/silverbullet/AGENTS.md`, inspect the existing canonical project page and work-date daily note, and preserve the knowledge base schema. Update the project page first with evidence-backed current state, verification, decisions, risks, and next steps. Keep its final `## Change Audit` section in reverse chronological order. Then add one concise activity line to the matching daily note using `[[Projects/FreshRSS Substack Content Pipeline]]`; do not duplicate the durable explanation there.
+
+Use the work date supported by evidence, not a guessed date. Keep private homelab operational details in SilverBullet when useful, but never record credentials, tokens, or secret values. Do not commit or synchronize the SilverBullet repository - it's sync via syncthing.
+

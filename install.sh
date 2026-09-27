@@ -72,6 +72,7 @@ preflight_installer() {
   require_file "$VERSION_FILE"
   require_file bin/pvexb-backup
   require_file bin/pvexb-send-telegram
+  require_file bin/pvexb-backup-report
   require_file bin/pvexb-usb-launcher
   require_file bin/proxmox-usb-backup
   require_file bin/proxmox_usb_backup.sh
@@ -80,6 +81,8 @@ preflight_installer() {
   require_file config/pvexb.conf.example
   require_file config/pvexb.env.example
   require_file logrotate/pvexb-backup
+  require_file systemd/pvexb-backup.service.d/10-telegram-report.conf
+  require_file systemd/pvexb-usb-backup.service.d/10-telegram-report.conf
   require_file systemd/pvexb-backup.service
   require_file systemd/pvexb-usb-backup.service
   require_file systemd/pvexb-backup.timer
@@ -292,6 +295,7 @@ backup_existing_file "$PREFIX/send_telegram.sh"
 
 install -m 0755 bin/pvexb-backup "$PREFIX/pvexb-backup"
 install -m 0755 bin/pvexb-send-telegram "$PREFIX/pvexb-send-telegram"
+install -m 0755 bin/pvexb-backup-report "$PREFIX/pvexb-backup-report"
 install -m 0755 bin/pvexb-usb-launcher "$PREFIX/pvexb-usb-launcher"
 
 if [ ! -f "$CONFIG_FILE" ] && [ -f "$LEGACY_CONFIG_FILE" ]; then
@@ -323,6 +327,14 @@ install -m 0644 logrotate/pvexb-backup "$LOGROTATE_DIR/pvexb-backup"
 install -m 0644 systemd/pvexb-backup.service /etc/systemd/system/pvexb-backup.service
 install -m 0644 systemd/pvexb-usb-backup.service /etc/systemd/system/pvexb-usb-backup.service
 install -m 0644 systemd/pvexb-backup.timer /etc/systemd/system/pvexb-backup.timer
+install -d /etc/systemd/system/pvexb-backup.service.d
+install -d /etc/systemd/system/pvexb-usb-backup.service.d
+install -m 0644 systemd/pvexb-backup.service.d/10-telegram-report.conf /etc/systemd/system/pvexb-backup.service.d/10-telegram-report.conf
+install -m 0644 systemd/pvexb-usb-backup.service.d/10-telegram-report.conf /etc/systemd/system/pvexb-usb-backup.service.d/10-telegram-report.conf
+
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl daemon-reload
+fi
 
 disable_systemd_units_for_ha_mode
 

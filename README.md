@@ -349,6 +349,8 @@ Compatibility wrappers (legacy names still work):
 | `MIN_FREE_GB` | `100` | Minimum free space required before backup |
 | `TELEGRAM_ENABLED` | `true` | Enable Telegram notifications |
 | `TELEGRAM_SCRIPT` | `/usr/local/bin/pvexb-send-telegram` | Path to Telegram helper |
+| `TELEGRAM_REPORT_ENABLED` | `false` | Send an additional detailed completion card after a systemd-triggered run |
+| `TELEGRAM_REPORT_STATE_DIR` | `/var/lib/pvexb` | Location of pre-unmount verification manifests |
 | `LOG_DIR` | `/var/log/pvexb` | Log directory |
 | `LOG_RETENTION_DAYS` | `180` | Days to retain log files |
 | `LOCK_FILE` | `/run/pvexb-backup.lock` | Lock file path |
@@ -446,6 +448,29 @@ To prevent the installer from disabling systemd units:
 PVEXB_DISABLE_SYSTEMD=false ./install.sh
 ```
 
+### Detailed Telegram Completion Report
+
+The installer provides a disabled-by-default completion-card integration for
+both `pvexb-backup.service` (NAS/NFS) and `pvexb-usb-backup.service` (USB
+launcher). Enable it explicitly in `/etc/pvexb.conf` after validating the
+normal backup path:
+
+```bash
+TELEGRAM_REPORT_ENABLED=true
+```
+
+PVEXB captures archive presence and sizes before it unmounts the target, then
+the service post-stop hook sends the card. The card says `Verified on NAS` for
+`POWER_MODE=network` and `Verified on USB` for other modes. It is an additional
+completion notification; the existing start, per-guest-failure, and basic
+completion notifications remain unchanged.
+
+For a read-only rendering check after a completed enabled run:
+
+```bash
+/usr/local/bin/pvexb-backup-report --dry-run
+```
+
 ### Troubleshooting
 
 **USB: Drive powered on but not mounted**
@@ -540,10 +565,12 @@ To trigger from SSH, escape the backslash twice: `systemctl start mnt-usb\\\\x2d
 |------|---------|
 | `bin/pvexb-backup` | Main backup runner |
 | `bin/pvexb-send-telegram` | Telegram Bot API helper |
+| `bin/pvexb-backup-report` | Opt-in detailed Telegram completion-card renderer |
 | `config/pvexb.conf.example` | Per-node config template |
 | `config/pvexb.env.example` | Telegram credentials template |
 | `install.sh` | Installer for Proxmox nodes |
 | `systemd/pvexb-backup.service` | Optional systemd service |
+| `systemd/*/10-telegram-report.conf` | Opt-in completion-report hooks for network and USB services |
 | `systemd/pvexb-backup.timer` | Optional monthly timer |
 | `logrotate/pvexb-backup` | 6-month log rotation |
 | `tests/proxmox-docker/` | Proxmox-in-Docker test harness |

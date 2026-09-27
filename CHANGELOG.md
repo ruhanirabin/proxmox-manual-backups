@@ -2,6 +2,22 @@
 
 All notable changes follow Semantic Versioning.
 
+## [1.2.0] - 2026-09-27
+
+### Added
+- Opt-in detailed Telegram completion reports for both `pvexb-backup.service`
+  (network/NAS) and `pvexb-usb-backup.service` (USB launcher). Set
+  `TELEGRAM_REPORT_ENABLED=true` to enable them after installation.
+- `bin/pvexb-backup-report` renders a human-readable guest card from a
+  pre-unmount manifest, including archive count, sizes, failed guests, and the
+  run log. It labels verification as NAS or USB according to `POWER_MODE`.
+- Systemd `ExecStopPost` drop-ins for both service names, installed and daemon
+  reloaded by `install.sh`.
+
+### Changed
+- The backup runner records archive verification before unmount, so USB and
+  NFS targets can use the same post-run reporting flow.
+
 ## [1.1.0] - 2026-05-16
 
 ### Added

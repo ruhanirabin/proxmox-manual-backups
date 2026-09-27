@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+#
+# PVEXB detailed Telegram completion report
+# Version: read from ../VERSION in repo or /usr/local/share/pvexb/VERSION after install
+#
+# Reads the manifest written by pvexb-backup before the backup target is
+# unmounted. This lets the same report work for USB and NFS/NAS storage.
+
+set -u
+set -o pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
+if [ -f "$SCRIPT_DIR/../VERSION" ]; then
+  VERSION="$(head -n 1 "$SCRIPT_DIR/../VERSION")"
+elif [ -f /usr/local/share/pvexb/VERSION ]; then
+  VERSION="$(head -n 1 /usr/local/share/pvexb/VERSION)"
+else
+  VERSION="0.0.0-unknown"
+fi
+
+CONFIG_FILE="${PVEXB_CONFIG:-/etc/pvexb.conf}"
+DEFAULT_STATE_DIR="/var/lib/pvexb"
+DRY_RUN=false
+[ "${1:-}" = "--version" ] || [ "${1:-}" = "version" ] && { echo "pvexb-backup-report v$VERSION"; exit 0; }
+[ "${1:-}" = "--dry-run" ] && DRY_RUN=true
+
+esc() {
+  local value="$*"
+  value="${value//&/&amp;}"; value="${value//</&lt;}"; value="${value//>/&gt;}"
+  printf '%s' "$value"
+}
+
+human_size() {
+  awk -v bytes="${1:-0}" 'BEGIN {
+    if (bytes >= 1099511627776) printf "%.1f TB", bytes / 1099511627776;
+    else if (bytes >= 1073741824) printf "%.1f GB", bytes / 1073741824;
+    else if (bytes >= 1048576) printf "%.0f MB", bytes / 1048576;
+    else if (bytes >= 1024) printf "%.0f KB", bytes / 1024;
+    else printf "%d B", bytes;
+  }'
+}
+
+human_duration() {
+  local seconds="${1:-0}"
+  if [ "$seconds" -ge 3600 ]; then printf '%dh%02dm' $((seconds / 3600)) $(((seconds % 3600) / 60))
+  elif [ "$seconds" -ge 60 ]; then printf '%dm%02ds' $((seconds / 60)) $((seconds % 60))
+  else printf '%ds' "$seconds"; fi
+}
+
+if [ ! -r "$CONFIG_FILE" ]; then
+  echo "ERROR: Telegram report config is not readable: $CONFIG_FILE" >&2
+  exit 0
+fi
+
+# shellcheck disable=SC1090
+. "$CONFIG_FILE"
+[ "${TELEGRAM_REPORT_ENABLED:-false}" = "true" ] || exit 0
+
+STATE_DIR="${TELEGRAM_REPORT_STATE_DIR:-$DEFAULT_STATE_DIR}"
+NODE_NAME="$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown-node)"
+manifest="$(find "$STATE_DIR" -maxdepth 1 -type f -name "*-${NODE_NAME}.tsv" -mmin -720 -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2-)"
+
+if [ -z "$manifest" ] || [ ! -r "$manifest" ]; then
+  echo "WARN: no fresh Telegram report manifest found in $STATE_DIR" >&2
+  exit 0
+fi
+
+declare -A meta guest_state guest_size
+while IFS=$'\t' read -r kind first second third; do
+  case "$kind" in
+    meta) meta["$first"]="$second" ;;
+    guest) guest_state["$first"]="$second"; guest_size["$first"]="$third" ;;
+  esac
+done < "$manifest"
+
+result="${meta[RESULT]:-UNKNOWN}"
+success="${meta[SUCCESS]:-0}"
+failed="${meta[FAILED]:-0}"
+total=$((success + failed))
+case "$result" in
+  SUCCESS) icon="✅" ;;
+  FAILED) icon="❌" ;;
+  *) icon="⚠️" ;;
+esac
+
+if [ "${meta[POWER_MODE]:-external}" = "network" ]; then target_label="NAS"; else target_label="USB"; fi
+trigger="external (manual / Home Assistant)"
+service_name="pvexb-backup.service"
+[ "${meta[POWER_MODE]:-external}" = "network" ] || service_name="pvexb-usb-backup.service"
+service_start="$(systemctl show "$service_name" -p ExecMainStartTimestamp --value 2>/dev/null || true)"
+timer_start="$(systemctl show pvexb-backup.timer -p LastTriggerUSec --value 2>/dev/null || true)"
+if [ -n "$service_start" ] && [ "$service_start" = "$timer_start" ]; then
+  trigger="scheduled (systemd timer)"
+fi
+msg="${icon} <b>Backup Report — $(esc "${meta[NODE_NAME]:-$NODE_NAME}")</b>
+<b>$(esc "$result")</b> — ${success}/${total} guests backed up (ok=${success}, failed=${failed})
+Started: $(esc "${meta[STARTED]:-unknown}")  ·  Duration: $(human_duration "${meta[DURATION]:-0}")
+Trigger: $(esc "$trigger")
+
+<b>Verified on ${target_label}</b> — ${meta[VERIFIED]:-0} archive(s), $(human_size "${meta[TOTAL_BYTES]:-0}")"
+
+if [ "${meta[VERIFIED]:-0}" -lt "$success" ]; then
+  msg="${msg}
+🚨 <b>MISMATCH:</b> script reported ${success} ok but only ${meta[VERIFIED]:-0} archive(s) were found."
+fi
+
+if [ -n "${VM_LIST:-}" ]; then
+  read -r -a ids <<< "$VM_LIST"
+  lines=""; count=0
+  for id in "${ids[@]}"; do
+    count=$((count + 1)); [ "$count" -le 40 ] || break
+    name=""
+    if qm config "$id" >/dev/null 2>&1; then name="$(qm config "$id" 2>/dev/null | awk -F': ' '/^name:/{print $2; exit}')"
+    elif pct config "$id" >/dev/null 2>&1; then name="$(pct config "$id" 2>/dev/null | awk -F': ' '/^hostname:/{print $2; exit}')"; fi
+    if [ "${guest_state[$id]:-missing}" = "verified" ]; then
+      printf -v row '✅ %-4s %-20s %s' "$id" "${name:-guest}" "$(human_size "${guest_size[$id]:-0}")"
+    else
+      printf -v row '❌ %-4s %-20s %s' "$id" "${name:-guest}" "NOT FOUND"
+    fi
+    lines="${lines}${lines:+$'\n'}${row}"
+  done
+  msg="${msg}
+
+<pre>$(esc "$lines")</pre>"
+fi
+
+msg="${msg}
+
+Storage: <code>$(esc "${meta[STORAGE_ID]:-unknown}")</code>"
+[ "${meta[FAILED_IDS]:-none}" = "none" ] || msg="${msg}
+Failed IDs: <code>$(esc "${meta[FAILED_IDS]}")</code>"
+msg="${msg}
+Log: <code>$(esc "${meta[RUN_LOG]:-unknown}")</code>"
+
+if [ "$DRY_RUN" = true ]; then printf '%s\n' "$msg"; exit 0; fi
+TELEGRAM_SCRIPT="${TELEGRAM_SCRIPT:-/usr/local/bin/pvexb-send-telegram}"
+[ -x "$TELEGRAM_SCRIPT" ] && "$TELEGRAM_SCRIPT" "$msg" >/dev/null 2>&1 || true

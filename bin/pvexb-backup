@@ -50,6 +50,8 @@ MAIN_LOG="$DEFAULT_MAIN_LOG"
 RUN_LOG=""
 LOCK_FILE="$DEFAULT_LOCK_FILE"
 TELEGRAM_SCRIPT="$DEFAULT_TELEGRAM_SCRIPT"
+TELEGRAM_REPORT_ENABLED=false
+TELEGRAM_REPORT_STATE_DIR="/var/lib/pvexb"
 LOG_FALLBACK_APPLIED=false
 
 ACTION="${1:-run}"
@@ -203,6 +205,8 @@ load_config() {
   MIN_FREE_GB="${MIN_FREE_GB:-100}"
   LOG_RETENTION_DAYS="${LOG_RETENTION_DAYS:-180}"
   TELEGRAM_ENABLED="${TELEGRAM_ENABLED:-true}"
+  TELEGRAM_REPORT_ENABLED="${TELEGRAM_REPORT_ENABLED:-false}"
+  TELEGRAM_REPORT_STATE_DIR="${TELEGRAM_REPORT_STATE_DIR:-/var/lib/pvexb}"
   POWER_MODE="${POWER_MODE:-external}"
   POWER_ON_CMD="${POWER_ON_CMD:-}"
   POWER_OFF_CMD="${POWER_OFF_CMD:-}"
@@ -255,6 +259,14 @@ validate_config() {
     external|command|homeassistant|network) ;;
     *)
       log "ERROR" "Invalid POWER_MODE: $POWER_MODE"
+      errors=$((errors + 1))
+      ;;
+  esac
+
+  case "$TELEGRAM_REPORT_ENABLED" in
+    true|false) ;;
+    *)
+      log "ERROR" "TELEGRAM_REPORT_ENABLED must be true or false (got: $TELEGRAM_REPORT_ENABLED)"
       errors=$((errors + 1))
       ;;
   esac
@@ -648,6 +660,67 @@ run_vzdump_for_guest() {
   return "$rc"
 }
 
+collect_report_artifacts() {
+  REPORT_SIZES=()
+  REPORT_FOUND=()
+  [ "$TELEGRAM_REPORT_ENABLED" = "true" ] || return 0
+
+  local vmid archive size
+  for vmid in "${VM_IDS[@]}"; do
+    archive="$(find "$MOUNT_POINT/dump" -maxdepth 1 -type f -name "vzdump-*-${vmid}-*" ! -name '*.log' -newermt "@$START_TS" -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2-)"
+    if [ -n "$archive" ] && [ -f "$archive" ]; then
+      size="$(stat -c '%s' "$archive" 2>/dev/null || echo 0)"
+      REPORT_FOUND["$vmid"]=true
+      REPORT_SIZES["$vmid"]="$size"
+    else
+      REPORT_FOUND["$vmid"]=false
+      REPORT_SIZES["$vmid"]=0
+    fi
+  done
+}
+
+write_report_manifest() {
+  local result="$1" duration="$2" success="$3" failed="$4" failed_ids="$5"
+  [ "$TELEGRAM_REPORT_ENABLED" = "true" ] || return 0
+
+  mkdir -p "$TELEGRAM_REPORT_STATE_DIR" 2>/dev/null || {
+    log "WARN" "Cannot create Telegram report state directory: $TELEGRAM_REPORT_STATE_DIR"
+    return 0
+  }
+
+  local manifest="$TELEGRAM_REPORT_STATE_DIR/${RUN_ID}-${NODE_NAME}.tsv"
+  local tmp="${manifest}.tmp.$$" vmid verified=0 total=0 size
+  {
+    printf 'meta\tRUN_ID\t%s\n' "$RUN_ID"
+    printf 'meta\tNODE_NAME\t%s\n' "$NODE_NAME"
+    printf 'meta\tSTARTED\t%s\n' "$(date -d "@$START_TS" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo unknown)"
+    printf 'meta\tDURATION\t%s\n' "$duration"
+    printf 'meta\tRESULT\t%s\n' "$result"
+    printf 'meta\tSUCCESS\t%s\n' "$success"
+    printf 'meta\tFAILED\t%s\n' "$failed"
+    printf 'meta\tFAILED_IDS\t%s\n' "$failed_ids"
+    printf 'meta\tPOWER_MODE\t%s\n' "$POWER_MODE"
+    printf 'meta\tSTORAGE_ID\t%s\n' "$STORAGE_ID"
+    printf 'meta\tRUN_LOG\t%s\n' "$RUN_LOG"
+    for vmid in "${VM_IDS[@]}"; do
+      size="${REPORT_SIZES[$vmid]:-0}"
+      if [ "${REPORT_FOUND[$vmid]:-false}" = "true" ]; then
+        verified=$((verified + 1)); total=$((total + size))
+        printf 'guest\t%s\tverified\t%s\n' "$vmid" "$size"
+      else
+        printf 'guest\t%s\tmissing\t0\n' "$vmid"
+      fi
+    done
+    printf 'meta\tVERIFIED\t%s\n' "$verified"
+    printf 'meta\tTOTAL_BYTES\t%s\n' "$total"
+  } > "$tmp" && mv "$tmp" "$manifest" || {
+    rm -f "$tmp"
+    log "WARN" "Unable to write Telegram report manifest: $manifest"
+    return 0
+  }
+  log "INFO" "Wrote Telegram report manifest: $manifest"
+}
+
 unmount_drive() {
   load_config || return $?
   validate_runtime_dependencies unmount || return $?
@@ -719,16 +792,25 @@ run_backup() {
   local success=0
   local failed=0
   local failed_ids=()
+  declare -A REPORT_SIZES REPORT_FOUND
 
   for vmid in "${VM_IDS[@]}"; do
     if run_vzdump_for_guest "$vmid"; then
       success=$((success + 1))
+      REPORT_FOUND["$vmid"]=false
+      REPORT_SIZES["$vmid"]=0
     else
       failed=$((failed + 1))
+      REPORT_FOUND["$vmid"]=false
+      REPORT_SIZES["$vmid"]=0
       failed_ids+=("$vmid")
       notify "ERROR" "$APP_NAME guest backup failed" "Backup failed for VM/LXC ID $vmid. Run log: $RUN_LOG"
     fi
   done
+
+  # Verify while USB/NFS storage is mounted. The systemd post-stop reporter
+  # reads the resulting manifest after this runner has unmounted the target.
+  collect_report_artifacts
 
   unmount_drive
   local unmount_rc=$?
@@ -758,6 +840,8 @@ run_backup() {
     result_text="FAILED"
     rc=60
   fi
+
+  write_report_manifest "$result_text" "$duration" "$success" "$failed" "${failed_ids[*]:-none}"
 
   notify "$summary_level" "$APP_NAME finished: $result_text" "Run: $RUN_ID
 Succeeded: $success

@@ -27,6 +27,10 @@ LOG_RETENTION_DAYS=180
 # Telegram.
 TELEGRAM_ENABLED=true
 TELEGRAM_SCRIPT="/usr/local/bin/pvexb-send-telegram"
+# Optional detailed completion card. The reporter is installed for both PVEXB
+# services but sends only when this is true. Verification occurs before unmount.
+TELEGRAM_REPORT_ENABLED=false
+TELEGRAM_REPORT_STATE_DIR="/var/lib/pvexb"
 
 # --- USB Backup Mode (POWER_MODE=external) ---
 # Optional: Set USB_UUID if using pvexb-usb-launcher for automatic mount.

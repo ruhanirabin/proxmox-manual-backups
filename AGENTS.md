@@ -46,10 +46,12 @@ Run before handoff:
 bash -n install.sh
 bash -n bin/pvexb-backup
 bash -n bin/pvexb-send-telegram
+bash -n bin/pvexb-backup-report
 bash -n bin/proxmox-usb-backup
 bash -n bin/proxmox_usb_backup.sh
 bash -n bin/unmount_usb_backup.sh
 bash -n bin/send_telegram.sh
 bash bin/pvexb-backup version
 bash bin/pvexb-send-telegram --version
+bash bin/pvexb-backup-report --version
 ```

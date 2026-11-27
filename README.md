@@ -347,6 +347,7 @@ Compatibility wrappers (legacy names still work):
 | `WAIT_SECONDS` | `600` | Max seconds to wait for mount |
 | `WAIT_INTERVAL` | `5` | Seconds between mount check retries |
 | `MIN_FREE_GB` | `100` | Minimum free space required before backup |
+| `ARCHIVE_SIZE_WARNING_PERCENT` | `50` | Warn below this percentage of the previous archive size for that guest; integer 0–100, with 0 disabling only size-drop warnings |
 | `TELEGRAM_ENABLED` | `true` | Enable Telegram notifications |
 | `TELEGRAM_SCRIPT` | `/usr/local/bin/pvexb-send-telegram` | Path to Telegram helper |
 | `TELEGRAM_REPORT_ENABLED` | `false` | Send an additional detailed completion card after a systemd-triggered run |
@@ -457,6 +458,37 @@ To skip disabling systemd units explicitly:
 ```bash
 PVEXB_DISABLE_SYSTEMD=false ./install.sh
 ```
+
+### Required Archive Checks
+
+A successful `vzdump` exit alone does not count as a successful guest backup.
+Before unmounting, PVEXB checks each guest's output while the target is mounted:
+
+- A new, final archive for that guest must exist, with a modification time from
+  the current run. Old backups cannot satisfy the check.
+- Only standard timestamped `vzdump-qemu-*.vma` and `vzdump-lxc-*.tar` names count,
+  optionally compressed with `.zst`, `.gz`, or `.lzo`. Logs, notes, unfinished
+  files, and symlinks do not count.
+- The archive must be readable, have a readable positive byte size, and pass a
+  one-byte read check. A lost mount or directory inspection error also fails.
+
+A guest counts as successful only when both `vzdump` and these checks pass.
+Otherwise it counts as failed, appears in the normal failure notification, and
+makes the overall run return exit code 60. Other guests still run and normal
+unmount/power cleanup is attempted. These checks run in USB and NAS modes even
+when `TELEGRAM_REPORT_ENABLED=false` or Telegram notifications are disabled.
+
+PVEXB also compares the archive with the latest older archive for the same guest
+on that target. By default it warns if the new size is less than 50% of the old
+size. Compression and intentional guest changes can reduce size, so this warning
+does not fail the run. With no usable older archive, no comparison is made.
+Set `ARCHIVE_SIZE_WARNING_PERCENT=0` in `/etc/pvexb.conf` to disable size-drop
+warnings. Existing configs get the default without being rewritten.
+
+These are presence, freshness, and basic readability checks. They do not read
+or validate the whole archive and do not prove that it can be restored. Periodic
+restore tests remain necessary. Detailed report cards use the same acceptance
+results and label rejected archives `NOT VERIFIED`.
 
 ### Detailed Telegram Completion Report
 
@@ -612,7 +644,7 @@ To trigger from SSH, escape the backslash twice: `systemctl start mnt-usb\\\\x2d
 
 - `POWER_MODE="homeassistant"` — call Home Assistant API directly for power control
 - Multi-target backups (USB + NAS in a single run)
-- Backup verification and integrity checks
+- Full archive integrity checks and restore testing
 - Automatic NAS health monitoring (SMART, disk space alerts)
 
 ## Offline Regression Checks
@@ -623,4 +655,6 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 
 These checks use temporary installation paths and a fake `systemctl`. They do
 not run backups or send Telegram messages. They cover custom USB services,
-weekly NAS scheduling, report migration, masks, and invocation-specific results.
+weekly NAS scheduling, report migration, masks, invocation-specific results,
+and missing/empty/stale/unreadable archive failure paths. Notifications and
+storage cleanup are simulated for the archive failure tests.

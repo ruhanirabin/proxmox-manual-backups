@@ -20,6 +20,10 @@ WAIT_INTERVAL=5
 # Preflight free-space guard.
 MIN_FREE_GB=100
 
+# Archive checks always run. Warn below this percentage of the previous
+# archive size for the same guest; 0 disables only the size-drop warning.
+ARCHIVE_SIZE_WARNING_PERCENT=50
+
 # Logging.
 LOG_DIR="/var/log/pvexb"
 LOG_RETENTION_DAYS=180
@@ -28,7 +32,7 @@ LOG_RETENTION_DAYS=180
 TELEGRAM_ENABLED=true
 TELEGRAM_SCRIPT="/usr/local/bin/pvexb-send-telegram"
 # Optional detailed completion card. The reporter is installed for both PVEXB
-# services but sends only when this is true. Verification occurs before unmount.
+# services but sends only when this is true. Archive checks run regardless.
 TELEGRAM_REPORT_ENABLED=false
 TELEGRAM_REPORT_STATE_DIR="/var/lib/pvexb"
 

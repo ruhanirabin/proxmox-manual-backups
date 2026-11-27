@@ -2,6 +2,25 @@
 
 All notable changes follow Semantic Versioning.
 
+## [1.3.0] - 2026-11-27
+
+### Added
+- Always-on per-guest archive acceptance checks for USB and NAS backups,
+  independent of detailed reporting. Require a mounted target and a new,
+  readable, nonempty final archive after each successful `vzdump`.
+- Warn when an archive is less than 50% of the previous archive's size for that
+  guest. `ARCHIVE_SIZE_WARNING_PERCENT` accepts 0–100; 0 disables only the warning.
+- Isolated failure-path tests for missing, empty, stale, unreadable, unfinished,
+  and wrong-guest archives, mount loss, and filesystem inspection errors.
+
+### Fixed
+- Missing or invalid guest archives now fail the run with exit code 60 and the
+  normal failure notification while still attempting normal cleanup.
+- Sidecar files and symlinks cannot be counted as verified backups. A failed
+  `vzdump` cannot be rescued by a leftover nonempty file.
+- Detailed cards count only accepted archives and label rejected ones
+  `NOT VERIFIED` rather than implying every rejection means a missing file.
+
 ## [1.2.1] - 2026-11-27
 
 ### Fixed

@@ -140,7 +140,7 @@ if [ -n "${VM_LIST:-}" ]; then
     if [ "${guest_state[$id]:-missing}" = "verified" ]; then
       printf -v row '✅ %-4s %-20s %s' "$id" "${name:-guest}" "$(human_size "${guest_size[$id]:-0}")"
     else
-      printf -v row '❌ %-4s %-20s %s' "$id" "${name:-guest}" "NOT FOUND"
+      printf -v row '❌ %-4s %-20s %s' "$id" "${name:-guest}" "NOT VERIFIED"
     fi
     lines="${lines}${lines:+$'\n'}${row}"
   done

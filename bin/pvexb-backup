@@ -51,6 +51,7 @@ RUN_LOG=""
 LOCK_FILE="$DEFAULT_LOCK_FILE"
 TELEGRAM_SCRIPT="$DEFAULT_TELEGRAM_SCRIPT"
 TELEGRAM_REPORT_ENABLED=false
+ARCHIVE_SIZE_WARNING_PERCENT=50
 TELEGRAM_REPORT_STATE_DIR="/var/lib/pvexb"
 LOG_FALLBACK_APPLIED=false
 
@@ -205,6 +206,7 @@ load_config() {
   MIN_FREE_GB="${MIN_FREE_GB:-100}"
   LOG_RETENTION_DAYS="${LOG_RETENTION_DAYS:-180}"
   TELEGRAM_ENABLED="${TELEGRAM_ENABLED:-true}"
+  ARCHIVE_SIZE_WARNING_PERCENT="${ARCHIVE_SIZE_WARNING_PERCENT:-50}"
   TELEGRAM_REPORT_ENABLED="${TELEGRAM_REPORT_ENABLED:-false}"
   TELEGRAM_REPORT_STATE_DIR="${TELEGRAM_REPORT_STATE_DIR:-/var/lib/pvexb}"
   POWER_MODE="${POWER_MODE:-external}"
@@ -262,6 +264,11 @@ validate_config() {
       errors=$((errors + 1))
       ;;
   esac
+
+  if ! [[ "$ARCHIVE_SIZE_WARNING_PERCENT" =~ ^(0|[1-9][0-9]?|100)$ ]]; then
+    log "ERROR" "ARCHIVE_SIZE_WARNING_PERCENT must be an integer from 0 to 100. Edit $CONFIG_FILE (0 disables size warnings)."
+    errors=$((errors + 1))
+  fi
 
   case "$TELEGRAM_REPORT_ENABLED" in
     true|false) ;;
@@ -352,6 +359,10 @@ validate_runtime_dependencies() {
 
   case "$mode" in
     run)
+      require_runtime_command find "Install findutils or rerun install.sh; archive checks require find." || return $?
+      require_runtime_command sort "Install coreutils or rerun install.sh; archive checks require sort." || return $?
+      require_runtime_command stat "Install coreutils or rerun install.sh; archive checks require stat." || return $?
+      require_runtime_command head "Install coreutils or rerun install.sh; archive read checks require head." || return $?
       require_runtime_command flock "Install util-linux; locking is required to prevent concurrent backups." || return $?
       require_runtime_command umount "Install util-linux or run on a standard Proxmox host." || return $?
       require_runtime_command pvesm "Run this on a Proxmox host; pvesm is required to validate storage." || return $?
@@ -653,30 +664,82 @@ run_vzdump_for_guest() {
   vzdump "$vmid" --storage "$STORAGE_ID" --compress "$COMPRESS" --mode "$BACKUP_MODE" >> "$RUN_LOG" 2>&1
   local rc=$?
   if [ "$rc" -eq 0 ]; then
-    log "INFO" "Backup succeeded for VM/LXC ID $vmid"
+    log "INFO" "vzdump completed for VM/LXC ID $vmid; checking the archive"
   else
     log "ERROR" "Backup failed for VM/LXC ID $vmid with exit code $rc"
   fi
   return "$rc"
 }
 
-collect_report_artifacts() {
-  REPORT_SIZES=()
-  REPORT_FOUND=()
-  [ "$TELEGRAM_REPORT_ENABLED" = "true" ] || return 0
+archive_check_failed() {
+  ARCHIVE_ERROR="$*"
+  log "ERROR" "$ARCHIVE_ERROR Check the target mount, STORAGE_ID/MOUNT_POINT in $CONFIG_FILE, and $RUN_LOG."
+  return 1
+}
 
-  local vmid archive size
-  for vmid in "${VM_IDS[@]}"; do
-    archive="$(find "$MOUNT_POINT/dump" -maxdepth 1 -type f -name "vzdump-*-${vmid}-*" ! -name '*.log' -newermt "@$START_TS" -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2-)"
-    if [ -n "$archive" ] && [ -f "$archive" ]; then
-      size="$(stat -c '%s' "$archive" 2>/dev/null || echo 0)"
-      REPORT_FOUND["$vmid"]=true
-      REPORT_SIZES["$vmid"]="$size"
+verify_guest_archive() {
+  local vmid="$1" listing modified path archive="" previous="" size previous_size
+  local stamp='[0-9]{4}_[0-9]{2}_[0-9]{2}-[0-9]{2}_[0-9]{2}_[0-9]{2}'
+  local pattern=".*/vzdump-(qemu-${vmid}-${stamp}\\.vma|lxc-${vmid}-${stamp}\\.tar)(\\.(zst|gz|lzo))?"
+  REPORT_FOUND["$vmid"]=false
+  REPORT_SIZES["$vmid"]=0
+
+  if ! mountpoint -q "$MOUNT_POINT"; then
+    archive_check_failed "Archive verification failed for guest $vmid: target is no longer mounted: $MOUNT_POINT"
+    return 1
+  fi
+  # Accept only final vzdump VM/container archive names. Sidecars, temporary
+  # files, symlinks, and archives from earlier runs cannot satisfy this check.
+  if ! listing="$(find "$MOUNT_POINT/dump" -maxdepth 1 -regextype posix-extended -type f -regex "$pattern" -printf '%T@ %p\n' 2>> "$RUN_LOG")"; then
+    archive_check_failed "Cannot inspect backup archive directory for guest $vmid: $MOUNT_POINT/dump"
+    return 1
+  fi
+  if ! listing="$(printf '%s\n' "$listing" | sort -nr)"; then
+    archive_check_failed "Cannot sort backup archive candidates for guest $vmid in $MOUNT_POINT/dump"
+    return 1
+  fi
+  while read -r modified path; do
+    [ -n "$modified" ] || continue
+    if [ "${modified%%.*}" -ge "$START_TS" ]; then
+      [ -n "$archive" ] || archive="$path"
     else
-      REPORT_FOUND["$vmid"]=false
-      REPORT_SIZES["$vmid"]=0
+      [ -n "$previous" ] || previous="$path"
     fi
-  done
+  done <<< "$listing"
+
+  if [ -z "$archive" ]; then
+    archive_check_failed "No new completed backup archive for guest $vmid in $MOUNT_POINT/dump (run $RUN_ID)"
+    return 1
+  fi
+  if [ ! -f "$archive" ] || [ -L "$archive" ] || [ ! -r "$archive" ]; then
+    archive_check_failed "Backup archive is missing or unreadable for guest $vmid: $archive"
+    return 1
+  fi
+  if ! size="$(stat -c '%s' -- "$archive" 2>> "$RUN_LOG")" || ! [[ "$size" =~ ^[0-9]+$ ]]; then
+    archive_check_failed "Cannot read backup archive size for guest $vmid: $archive"
+    return 1
+  fi
+  if [ "$size" -eq 0 ]; then
+    archive_check_failed "Empty backup archive for guest $vmid: $archive (0 bytes)"
+    return 1
+  fi
+  if ! head -c 1 -- "$archive" >/dev/null 2>> "$RUN_LOG"; then
+    archive_check_failed "Cannot read backup archive for guest $vmid: $archive"
+    return 1
+  fi
+
+  REPORT_FOUND["$vmid"]=true
+  REPORT_SIZES["$vmid"]="$size"
+  log "INFO" "Backup archive check passed for guest $vmid: $archive ($size bytes)"
+  if [ "$ARCHIVE_SIZE_WARNING_PERCENT" -gt 0 ] && [ -n "$previous" ]; then
+    previous_size="$(stat -c '%s' -- "$previous" 2>/dev/null || true)"
+    if [[ "$previous_size" =~ ^[0-9]+$ ]] && [ "$previous_size" -gt 0 ] \
+      && [ "$((size * 100))" -lt "$((previous_size * ARCHIVE_SIZE_WARNING_PERCENT))" ]; then
+      log "WARN" "Backup archive size warning for guest $vmid: $size bytes, previous $previous_size bytes ($previous)"
+      notify "WARN" "$APP_NAME archive size warning" "Guest $vmid: $archive is $size bytes, less than $ARCHIVE_SIZE_WARNING_PERCENT% of the previous archive ($previous_size bytes). Check guest contents and the backup log; this warning alone does not fail the run."
+    fi
+  fi
+  return 0
 }
 
 write_report_manifest() {
@@ -796,22 +859,20 @@ run_backup() {
   declare -A REPORT_SIZES REPORT_FOUND
 
   for vmid in "${VM_IDS[@]}"; do
-    if run_vzdump_for_guest "$vmid"; then
+    ARCHIVE_ERROR=""
+    REPORT_FOUND["$vmid"]=false
+    REPORT_SIZES["$vmid"]=0
+    if run_vzdump_for_guest "$vmid" && verify_guest_archive "$vmid"; then
       success=$((success + 1))
-      REPORT_FOUND["$vmid"]=false
-      REPORT_SIZES["$vmid"]=0
     else
       failed=$((failed + 1))
-      REPORT_FOUND["$vmid"]=false
-      REPORT_SIZES["$vmid"]=0
       failed_ids+=("$vmid")
-      notify "ERROR" "$APP_NAME guest backup failed" "Backup failed for VM/LXC ID $vmid. Run log: $RUN_LOG"
+      notify "ERROR" "$APP_NAME guest backup failed" "Backup failed for VM/LXC ID $vmid. ${ARCHIVE_ERROR:-vzdump did not complete successfully.} Check the target mount and STORAGE_ID/MOUNT_POINT in $CONFIG_FILE. Run log: $RUN_LOG"
     fi
   done
 
-  # Verify while USB/NFS storage is mounted. The systemd post-stop reporter
-  # reads the resulting manifest after this runner has unmounted the target.
-  collect_report_artifacts
+  # Every successful guest now has a readable, nonempty current-run archive.
+  # Reporting uses those results after normal target cleanup.
 
   unmount_drive
   local unmount_rc=$?

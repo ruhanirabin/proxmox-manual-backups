@@ -2,6 +2,22 @@
 
 All notable changes follow Semantic Versioning.
 
+## [1.2.1] - 2026-11-27
+
+### Fixed
+- Preserve existing systemd service definitions, custom launchers, timer schedules,
+  masks, report hooks, enablement, and runtime state during upgrades. Fresh
+  installs keep Home Assistant defaults; `PVEXB_DISABLE_SYSTEMD=auto` is the default.
+- Require an explicit reporting migration choice before replacing a reporter on
+  nodes without `TELEGRAM_REPORT_ENABLED`; back up the reporter and migrated config.
+- Match service completion reports to the current systemd invocation and honor
+  all non-success service results. Report unavailable verification when the
+  current run has no manifest instead of reusing an earlier success.
+
+### Added
+- Offline regression coverage for USB and NAS upgrade behavior and reporting.
+- `SYSTEMD_DIR` installer override for isolated validation.
+
 ## [1.2.0] - 2026-09-27
 
 ### Added

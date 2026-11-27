@@ -431,7 +431,17 @@ This keeps the last 3 backups per VM. Edit `keep-last` to change.
 
 ### Optional Systemd Timer
 
-The installer disables `pvexb-backup.timer` and `pvexb-backup.service` by default so HA-triggered mode does not double-run.
+On a fresh install, the installer disables the backup timer and services for
+Home Assistant triggering. On an upgrade, it preserves unit enablement and
+runtime state. Existing service files, timer schedules, masks, and report hooks
+are kept, including custom USB launchers. Missing files are installed; existing
+unit files must be reviewed and updated manually if you want newer templates.
+This also applies to units supplied from another systemd directory.
+
+`PVEXB_DISABLE_SYSTEMD=auto` is the default. Use `false` to skip disabling
+units on any install. Use `true` only when intentionally switching to Home
+Assistant mode: it disables and stops the backup units, including on upgrades.
+Run the installer outside an active backup window.
 
 To enable local scheduling:
 
@@ -442,7 +452,7 @@ systemctl daemon-reload
 systemctl enable --now pvexb-backup.timer
 ```
 
-To prevent the installer from disabling systemd units:
+To skip disabling systemd units explicitly:
 
 ```bash
 PVEXB_DISABLE_SYSTEMD=false ./install.sh
@@ -465,7 +475,30 @@ the service post-stop hook sends the card. The card says `Verified on NAS` for
 completion notification; the existing start, per-guest-failure, and basic
 completion notifications remain unchanged.
 
-For a read-only rendering check after a completed enabled run:
+When upgrading a node with an existing reporter but no
+`TELEGRAM_REPORT_ENABLED` assignment, the installer stops before changing
+installed files. Choose whether to retain detailed reports:
+
+```bash
+PVEXB_MIGRATE_REPORT_ENABLED=true ./install.sh
+```
+
+Use `false` to opt out. The installer backs up the old reporter and the config
+under `/usr/local/share/pvexb/legacy-backups/<timestamp>/` before migrating the
+setting. An existing explicit `true` or `false` setting takes precedence.
+Nodes without an existing reporter keep reports off until enabled in config.
+The Telegram sender and compatibility commands continue to work independently.
+
+Systemd reports match the manifest's `INVOCATION_ID` to the current service
+invocation. A non-success `SERVICE_RESULT` overrides the backup result. If a
+launcher, preflight, or backup fails before writing a manifest, the card reports
+that current-run verification is unavailable and includes the service result;
+it never uses an earlier run's success. Custom launchers must pass the systemd
+environment to the runner and wait for it to finish. Detached jobs cannot provide
+an authoritative post-stop completion report.
+
+For a read-only rendering check after a completed enabled run (outside systemd,
+this previews the latest manifest from the last 12 hours):
 
 ```bash
 /usr/local/bin/pvexb-backup-report --dry-run
@@ -581,3 +614,13 @@ To trigger from SSH, escape the backslash twice: `systemctl start mnt-usb\\\\x2d
 - Multi-target backups (USB + NAS in a single run)
 - Backup verification and integrity checks
 - Automatic NAS health monitoring (SMART, disk space alerts)
+
+## Offline Regression Checks
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+```
+
+These checks use temporary installation paths and a fake `systemctl`. They do
+not run backups or send Telegram messages. They cover custom USB services,
+weekly NAS scheduling, report migration, masks, and invocation-specific results.

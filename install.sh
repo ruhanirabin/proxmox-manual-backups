@@ -44,7 +44,11 @@ LOGROTATE_DIR="${LOGROTATE_DIR:-/etc/logrotate.d}"
 TIMESTAMP="$(date '+%Y%m%d-%H%M%S')"
 BACKUP_DIR="${BACKUP_DIR:-/usr/local/share/pvexb/legacy-backups/$TIMESTAMP}"
 PVEXB_INSTALL_NONINTERACTIVE="${PVEXB_INSTALL_NONINTERACTIVE:-false}"
-PVEXB_DISABLE_SYSTEMD="${PVEXB_DISABLE_SYSTEMD:-true}"
+PVEXB_DISABLE_SYSTEMD="${PVEXB_DISABLE_SYSTEMD:-auto}"
+SYSTEMD_DIR="${SYSTEMD_DIR:-/etc/systemd/system}"
+PVEXB_MIGRATE_REPORT_ENABLED="${PVEXB_MIGRATE_REPORT_ENABLED:-}"
+EXISTING_INSTALL=false
+MIGRATE_REPORT=false
 
 require_command() {
   local name="$1"
@@ -68,6 +72,43 @@ preflight_installer() {
   require_command sed
   require_command head
   require_command date
+  require_command cmp
+
+  case "$PVEXB_DISABLE_SYSTEMD" in
+    auto|true|false) ;;
+    *) echo "Invalid PVEXB_DISABLE_SYSTEMD: use auto, true, or false when rerunning install.sh." >&2; exit 1 ;;
+  esac
+  case "$PVEXB_MIGRATE_REPORT_ENABLED" in
+    ''|true|false) ;;
+    *) echo "Invalid PVEXB_MIGRATE_REPORT_ENABLED: use true or false when rerunning install.sh." >&2; exit 1 ;;
+  esac
+
+  if [ -e "$PREFIX/pvexb-backup" ] || [ -e "$CONFIG_FILE" ] || [ -e "$LEGACY_CONFIG_FILE" ] \
+    || [ -e "$PREFIX/proxmox_usb_backup.sh" ] || [ -e "$SHARE_DIR/VERSION" ]; then
+    EXISTING_INSTALL=true
+  fi
+  local unit
+  for unit in pvexb-backup.service pvexb-usb-backup.service pvexb-backup.timer; do
+    if [ -e "$SYSTEMD_DIR/$unit" ] || [ -L "$SYSTEMD_DIR/$unit" ]; then
+      EXISTING_INSTALL=true
+    elif command -v systemctl >/dev/null 2>&1 \
+      && [ -n "$(systemctl show "$unit" -p FragmentPath --value 2>/dev/null || true)" ]; then
+      EXISTING_INSTALL=true
+    fi
+  done
+
+  # An existing reporter may predate the opt-in setting. Resolve this before
+  # replacing any installed files; never silently turn its notifications off.
+  local report_config="$CONFIG_FILE"
+  [ -f "$report_config" ] || report_config="$LEGACY_CONFIG_FILE"
+  if [ -e "$PREFIX/pvexb-backup-report" ] \
+    && ! grep -Eq '^[[:space:]]*TELEGRAM_REPORT_ENABLED=' "$report_config" 2>/dev/null; then
+    if [ -z "$PVEXB_MIGRATE_REPORT_ENABLED" ]; then
+      echo "Existing reporter: $PREFIX/pvexb-backup-report, but TELEGRAM_REPORT_ENABLED is missing from $report_config. Rerun install.sh with PVEXB_MIGRATE_REPORT_ENABLED=true to retain detailed reports, or false to opt out. No installed files changed." >&2
+      exit 1
+    fi
+    MIGRATE_REPORT=true
+  fi
 
   require_file "$VERSION_FILE"
   require_file bin/pvexb-backup
@@ -256,7 +297,11 @@ check_network_dependencies() {
 }
 
 disable_systemd_units_for_ha_mode() {
-  if [ "$PVEXB_DISABLE_SYSTEMD" != "true" ]; then
+  if [ "$PVEXB_DISABLE_SYSTEMD" = "auto" ] && [ "$EXISTING_INSTALL" = "true" ]; then
+    echo "Preserving existing systemd enablement and runtime state."
+    return 0
+  fi
+  if [ "$PVEXB_DISABLE_SYSTEMD" = "false" ]; then
     echo "Skipping systemd disable check because PVEXB_DISABLE_SYSTEMD=$PVEXB_DISABLE_SYSTEMD"
     return 0
   fi
@@ -281,7 +326,30 @@ disable_systemd_units_for_ha_mode() {
   fi
 }
 
+# Preserve node-specific launchers, schedules, masks, and report hooks. Units
+# supplied by a package outside SYSTEMD_DIR must not be shadowed either.
+install_unit_if_missing() {
+  local unit="$1" destination="$SYSTEMD_DIR/$1"
+  if [ -e "$destination" ] || [ -L "$destination" ]; then
+    echo "Preserving existing systemd file: $destination"
+    return 0
+  fi
+  if [[ "$unit" != */* ]] && command -v systemctl >/dev/null 2>&1 \
+    && [ -n "$(systemctl show "$unit" -p FragmentPath --value 2>/dev/null || true)" ]; then
+    echo "Preserving systemd unit supplied outside $SYSTEMD_DIR: $unit"
+    return 0
+  fi
+  install -d "$(dirname "$destination")"
+  install -m 0644 "systemd/$unit" "$destination"
+}
+
 preflight_installer
+
+# Keep the old reporter even if it contains canonical command names.
+if [ -f "$PREFIX/pvexb-backup-report" ] && ! cmp -s bin/pvexb-backup-report "$PREFIX/pvexb-backup-report"; then
+  install -d "$BACKUP_DIR"
+  install -m 0600 "$PREFIX/pvexb-backup-report" "$BACKUP_DIR/pvexb-backup-report"
+fi
 
 install -d "$PREFIX"
 install -d "$SHARE_DIR"
@@ -306,6 +374,13 @@ elif [ ! -f "$CONFIG_FILE" ]; then
   install -m 0644 config/pvexb.conf.example "$CONFIG_FILE"
 fi
 
+if [ "$MIGRATE_REPORT" = "true" ]; then
+  install -d "$BACKUP_DIR"
+  install -m 0600 "$CONFIG_FILE" "$BACKUP_DIR/pvexb.conf"
+  printf '\n# Explicit completion-report migration by install.sh\nTELEGRAM_REPORT_ENABLED=%s\n' "$PVEXB_MIGRATE_REPORT_ENABLED" >> "$CONFIG_FILE"
+  echo "Migrated TELEGRAM_REPORT_ENABLED=$PVEXB_MIGRATE_REPORT_ENABLED in $CONFIG_FILE"
+fi
+
 if [ ! -f "$TELEGRAM_ENV_FILE" ] && [ -f "$LEGACY_TELEGRAM_ENV_FILE" ]; then
   install -m 0600 "$LEGACY_TELEGRAM_ENV_FILE" "$TELEGRAM_ENV_FILE"
 fi
@@ -323,14 +398,12 @@ install -m 0755 bin/unmount_usb_backup.sh "$PREFIX/unmount_usb_backup.sh"
 install -d "$LOGROTATE_DIR"
 install -m 0644 logrotate/pvexb-backup "$LOGROTATE_DIR/pvexb-backup"
 
-# Install systemd units (disabled by default for HA mode)
-install -m 0644 systemd/pvexb-backup.service /etc/systemd/system/pvexb-backup.service
-install -m 0644 systemd/pvexb-usb-backup.service /etc/systemd/system/pvexb-usb-backup.service
-install -m 0644 systemd/pvexb-backup.timer /etc/systemd/system/pvexb-backup.timer
-install -d /etc/systemd/system/pvexb-backup.service.d
-install -d /etc/systemd/system/pvexb-usb-backup.service.d
-install -m 0644 systemd/pvexb-backup.service.d/10-telegram-report.conf /etc/systemd/system/pvexb-backup.service.d/10-telegram-report.conf
-install -m 0644 systemd/pvexb-usb-backup.service.d/10-telegram-report.conf /etc/systemd/system/pvexb-usb-backup.service.d/10-telegram-report.conf
+# Fill missing units without replacing node-specific behavior.
+for unit in pvexb-backup.service pvexb-usb-backup.service pvexb-backup.timer \
+  pvexb-backup.service.d/10-telegram-report.conf \
+  pvexb-usb-backup.service.d/10-telegram-report.conf; do
+  install_unit_if_missing "$unit"
+done
 
 if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload

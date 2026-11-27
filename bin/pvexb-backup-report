@@ -58,10 +58,32 @@ fi
 
 STATE_DIR="${TELEGRAM_REPORT_STATE_DIR:-$DEFAULT_STATE_DIR}"
 NODE_NAME="$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown-node)"
-manifest="$(find "$STATE_DIR" -maxdepth 1 -type f -name "*-${NODE_NAME}.tsv" -mmin -720 -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2-)"
+send_report() {
+  if [ "$DRY_RUN" = true ]; then printf '%s\n' "$1"; return 0; fi
+  TELEGRAM_SCRIPT="${TELEGRAM_SCRIPT:-/usr/local/bin/pvexb-send-telegram}"
+  [ -x "$TELEGRAM_SCRIPT" ] && "$TELEGRAM_SCRIPT" "$1" >/dev/null 2>&1 || true
+}
+
+manifest=""
+# Only an explicit manual preview may use the latest manifest. Service hooks
+# must match the invocation, including failures before the runner writes one.
+while IFS= read -r candidate; do
+  if [ -n "${INVOCATION_ID:-}" ]; then
+    if awk -F '\t' -v id="$INVOCATION_ID" '$1 == "meta" && $2 == "INVOCATION_ID" && $3 == id { found=1 } END { exit !found }' "$candidate"; then
+      manifest="$candidate"; break
+    fi
+  elif [ "$DRY_RUN" = true ] && [ -z "${SERVICE_RESULT:-}" ]; then
+    manifest="$candidate"; break
+  fi
+done < <(find "$STATE_DIR" -maxdepth 1 -type f -name "*-${NODE_NAME}.tsv" -mmin -720 -printf '%T@ %p\n' 2>/dev/null | sort -nr | cut -d' ' -f2-)
 
 if [ -z "$manifest" ] || [ ! -r "$manifest" ]; then
-  echo "WARN: no fresh Telegram report manifest found in $STATE_DIR" >&2
+  result="UNKNOWN"
+  if [ -n "${SERVICE_RESULT:-}" ] && [ "$SERVICE_RESULT" != "success" ]; then result="FAILED"; fi
+  send_report "⚠️ <b>Backup Report — $(esc "$NODE_NAME")</b>
+<b>$result</b> — current-run archive verification unavailable.
+Service result: $(esc "${SERVICE_RESULT:-unknown}") (exit: $(esc "${EXIT_CODE:-unknown}/${EXIT_STATUS:-unknown}"))
+No matching manifest in <code>$(esc "$STATE_DIR")</code>. Check the service journal and TELEGRAM_REPORT_ENABLED in <code>$(esc "$CONFIG_FILE")</code>."
   exit 0
 fi
 
@@ -74,6 +96,9 @@ while IFS=$'\t' read -r kind first second third; do
 done < "$manifest"
 
 result="${meta[RESULT]:-UNKNOWN}"
+if [ -n "${SERVICE_RESULT:-}" ] && [ "$SERVICE_RESULT" != "success" ]; then
+  result="FAILED"
+fi
 success="${meta[SUCCESS]:-0}"
 failed="${meta[FAILED]:-0}"
 total=$((success + failed))
@@ -131,7 +156,7 @@ Storage: <code>$(esc "${meta[STORAGE_ID]:-unknown}")</code>"
 Failed IDs: <code>$(esc "${meta[FAILED_IDS]}")</code>"
 msg="${msg}
 Log: <code>$(esc "${meta[RUN_LOG]:-unknown}")</code>"
+[ -z "${SERVICE_RESULT:-}" ] || msg="${msg}
+Service result: $(esc "$SERVICE_RESULT") (exit: $(esc "${EXIT_CODE:-unknown}/${EXIT_STATUS:-unknown}"))"
 
-if [ "$DRY_RUN" = true ]; then printf '%s\n' "$msg"; exit 0; fi
-TELEGRAM_SCRIPT="${TELEGRAM_SCRIPT:-/usr/local/bin/pvexb-send-telegram}"
-[ -x "$TELEGRAM_SCRIPT" ] && "$TELEGRAM_SCRIPT" "$msg" >/dev/null 2>&1 || true
+send_report "$msg"

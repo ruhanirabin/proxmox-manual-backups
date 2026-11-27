@@ -692,6 +692,7 @@ write_report_manifest() {
   local tmp="${manifest}.tmp.$$" vmid verified=0 total=0 size
   {
     printf 'meta\tRUN_ID\t%s\n' "$RUN_ID"
+    printf 'meta\tINVOCATION_ID\t%s\n' "${INVOCATION_ID:-}"
     printf 'meta\tNODE_NAME\t%s\n' "$NODE_NAME"
     printf 'meta\tSTARTED\t%s\n' "$(date -d "@$START_TS" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo unknown)"
     printf 'meta\tDURATION\t%s\n' "$duration"
